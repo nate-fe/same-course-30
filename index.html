@@ -23,6 +23,7 @@
   canvas{display:block;width:100%}
   #overlay{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:16px;background:rgba(15,17,21,.72);gap:6px}
   #overlay[hidden]{display:none}
+  #overlay.intro{background:rgba(15,17,21,.35)}
   #overlay .big{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
   #overlay .keys{display:flex;gap:8px;margin-top:6px}
   #overlay kbd{display:inline-block;min-width:44px;padding:8px 10px;border:1px solid var(--fg);border-radius:8px;font:700 20px system-ui}
@@ -50,10 +51,9 @@
 
   <div id="stage">
     <canvas id="cv" role="img" aria-label="다섯 줄 피하기 게임 화면"></canvas>
-    <div id="overlay">
-      <div class="big">← →</div>
-      <div>누르는 순간 출발 · 블록을 피해 30초</div>
-      <div class="note">빨간 ×는 내가 지난 판에 걸린 자리, 파란 원은 내 최고 기록 판입니다.</div>
+    <div id="overlay" class="intro">
+      <div class="keys"><kbd>←</kbd><kbd>→</kbd></div>
+      <div>누르면 출발 · 흰 블록을 피해 30초</div>
     </div>
   </div>
 
@@ -91,7 +91,7 @@
 
   function buildCourse() {
     const r = rng(hash('same30-' + COURSE));
-    const rows = []; let d = 6, path = 2;
+    const rows = []; let d = 4.5, path = 2;
     while (d < END + 1) {
       const prog = Math.min(1, d / END);
       let k = prog < 0.25 ? 2 : prog < 0.6 ? 2 + (r() < 0.5 ? 1 : 0) : 3 + (r() < 0.35 ? 1 : 0);
@@ -152,16 +152,20 @@
   }
 
   // ---- 게임 상태 ----
-  let state = 'ready', tick = 0, lane = 2, rec = [], endAt = 0, endTick = 0, newBest = false, pending = 0;
+  let state = 'ready', tick = 0, lane = 2, rec = [], endAt = 0, endTick = 0, newBest = false, pending = 0, hitRow = -1, passedX = 0, prevX = 0, prevRun = 0;
 
   function start() {
     if (state === 'over' || state === 'clear') { store.retries++; if (performance.now() - endAt < 5000) store.quickRetries++; }
-    state = 'play'; tick = 0; lane = 2; rec = []; newBest = false; acc = 0; lastT = performance.now();
+    state = 'play'; tick = 0; lane = 2; rec = []; newBest = false; hitRow = -1; acc = 0; lastT = performance.now();
     overlay.hidden = true;
   }
   function finish(cleared) {
     state = cleared ? 'clear' : 'over'; endAt = performance.now(); endTick = tick;
+    if (!store.tries) store.firstRun = tick; // 첫 판 기록: 규칙을 글 없이 알아챘는지 보는 지표
     store.tries++;
+    prevRun = store.lastRun || 0; store.lastRun = tick;
+    const spots = [...new Set(store.deaths.map(k => Math.round(k.t / 6)))];
+    prevX = spots.length; passedX = spots.filter(x => x * 6 < tick).length;
     if (!cleared) { store.deaths.push({ t: tick, lane }); if (store.deaths.length > 12) store.deaths.shift(); }
     if (tick > store.best) { newBest = store.best > 0 || cleared; store.best = tick; store.ghost = rec.join(''); }
     save(); renderStatus(); showResult(cleared);
@@ -172,9 +176,15 @@
     const diff = store.best - endTick;
     let line = cleared ? '30초 완주!' : laneName(lane) + ' 줄에서 걸림';
     let sub = newBest ? '내 최고 기록 갱신' : (diff > 0 ? '최고 기록까지 ' + sec(diff) + '초 모자람' : '');
+    const mine = [];
+    if (prevRun) { const dd = endTick - prevRun; mine.push('지난 판보다 ' + (dd >= 0 ? '+' : '') + sec(dd) + '초'); }
+    if (prevX) mine.push('전에 걸린 × 자리 ' + prevX + '곳 중 ' + passedX + '곳을 넘음');
+    overlay.className = '';
     overlay.innerHTML =
       '<div class="big">' + s.toFixed(1) + '초</div><div>' + line + (sub ? ' · ' + sub : '') + '</div>' +
+      (mine.length ? '<div style="color:#ffcc33">' + mine.join(' · ') + '</div>' : '') +
       '<div class="keys"><kbd>←</kbd><kbd>→</kbd></div><div>한 번 누르면 바로 다시 — 코스는 똑같습니다</div>' +
+      '<div class="note">코스의 빨간 × = 내가 걸린 자리 · 파란 점선 원 = 내 최고 판</div>' +
       '<div class="note">예시 기록 40개 중 ' + below + '개보다 오래 버팀 (가짜 데이터, 실제 기록 아님)</div>';
     overlay.hidden = false;
   }
@@ -192,7 +202,7 @@
     const d = distAt[tick];
     for (const r of ROWS) {
       if (r.d - d > 1) break;
-      if (Math.abs(r.d - d) < 0.5 && r.blocked[lane]) { finish(false); return; }
+      if (Math.abs(r.d - d) < 0.5 && r.blocked[lane]) { hitRow = ROWS.indexOf(r); finish(false); return; }
     }
     tick++;
     if (tick >= LIMIT) finish(true);
@@ -211,11 +221,13 @@
     const fy = yOf(END);
     if (fy > -10 && fy < H) { ctx.fillStyle = '#5ee08a'; ctx.fillRect(0, fy - 2, W, 4); }
     // 장애물
-    ctx.fillStyle = '#e8ecf3';
-    for (const r of ROWS) {
-      const y = yOf(r.d); if (y < -U) break; if (y > H + U) continue;
+    ROWS.forEach((r, i) => {
+      const y = yOf(r.d); if (y < -U || y > H + U) return;
+      // 처음 두 줄은 지나갈 칸을 초록으로 비춰, 글 없이 '빈 칸으로 피한다'를 보여 준다 (누구에게나 같음)
+      if (i < 2 && t < 200) { ctx.fillStyle = 'rgba(94,224,138,.28)'; for (let l = 0; l < LANES; l++) if (!r.blocked[l]) rr(l * U + 4, y - 0.25 * U, U - 8, 0.5 * U, 6); }
+      ctx.fillStyle = i === hitRow && state === 'over' ? '#ff5a5f' : '#e8ecf3';
       for (let l = 0; l < LANES; l++) if (r.blocked[l]) rr(l * U + 4, y - 0.25 * U, U - 8, 0.5 * U, 6);
-    }
+    });
     // 지난 판에 걸린 자리
     ctx.strokeStyle = '#ff5a5f'; ctx.lineWidth = 3;
     store.deaths.slice(-6).forEach(k => {
@@ -270,7 +282,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && state === 'play') {
       state = 'paused';
-      overlay.innerHTML = '<div class="big">멈춤</div><div>← → 를 누르면 이어서 합니다</div>'; overlay.hidden = false;
+      overlay.className = ''; overlay.innerHTML = '<div class="big">멈춤</div><div>← → 를 누르면 이어서 합니다</div>'; overlay.hidden = false;
     }
   });
   addEventListener('resize', resize);
